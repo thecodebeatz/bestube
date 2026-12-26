@@ -6,7 +6,7 @@ import { makePin, validPin } from '../lib/pin.ts'
 import { getState, update, useStore } from '../lib/store.ts'
 import { Icon, type IconName, Logo } from './icons.tsx'
 import { ChannelPage, Channels, Home, LibraryPage, Search, Settings, TopicPicker } from './pages.tsx'
-import { Parent } from './parent.tsx'
+import { ImportButton, Parent } from './parent.tsx'
 import { Empty, go, Toast } from './shared.tsx'
 import { Watch } from './watch.tsx'
 
@@ -58,7 +58,7 @@ function SearchBox({ q }: { q: string }) {
   )
 }
 
-function Onboarding() {
+function Onboarding({ reload }: { reload: () => Promise<void> }) {
   const s = useStore()
   const [step, setStep] = useState(s.parent.pin ? 1 : 0)
   const [pin, setPin] = useState('')
@@ -71,6 +71,8 @@ function Onboarding() {
         <label>PIN<input type="password" inputMode="numeric" autocomplete="new-password" maxLength={8} value={pin} onInput={(e) => setPin(e.currentTarget.value.replace(/\D/g, ''))} autofocus /></label>
         <button class="btn sun" disabled={!validPin(pin)}>Guardar PIN</button>
       </form>
+      <p>¿Se borraron los datos o cambiaste de dispositivo? Recupera todo con tu copia.</p>
+      <ImportButton reload={reload} onDone={() => getState().parent.pin && setStep(1)} />
     </main>
   )
   return (
@@ -107,7 +109,7 @@ export function App() {
   const gate = JSON.stringify([p.channels, p.blockedVideos, p.blockedWords, p.topicWeights])
   const items = useMemo(() => lib?.items.filter((i) => isAllowed(i, getState())) ?? [], [lib, gate])
 
-  if (!s.onboarded && page !== 'parent') return <Onboarding />
+  if (!s.onboarded && page !== 'parent') return <Onboarding reload={reload} />
   if (!lib) return <div class="boot"><Logo /></div>
 
   const props = { lib, items }

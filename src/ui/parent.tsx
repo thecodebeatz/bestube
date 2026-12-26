@@ -1,10 +1,11 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { addLocal, channelOn, type Library, removeLocal } from '../lib/catalog.ts'
+import { buildBackup, parseBackup } from '../lib/backup.ts'
+import { addLocal, channelOn, type Library, localChannels, refreshLocal, removeLocal, replaceLocal } from '../lib/catalog.ts'
 import { fmtAgo } from '../lib/i18n.ts'
 import { dayKey } from '../lib/limits.ts'
 import { checkPin, makePin, validPin } from '../lib/pin.ts'
-import { DEFAULT_WEIGHTS, exportState, getState, importState, replaceState, update, useStore, type Weights } from '../lib/store.ts'
+import { DEFAULT_WEIGHTS, getState, replaceState, update, useStore, type Weights } from '../lib/store.ts'
 import { fold } from '../lib/text.ts'
 import { TOPICS, topicLabel } from '../lib/topics.ts'
 import type { ChannelConfig, Lang } from '../lib/types.ts'
@@ -62,6 +63,62 @@ function download(name: string, text: string) {
   a.download = name
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
+async function exportAll() {
+  try {
+    download('bestube-copia.json', buildBackup(getState(), await localChannels()))
+  } catch {
+    toast('No se pudieron leer los canales agregados, así que no se hizo la copia.')
+  }
+}
+
+async function restore(text: string) {
+  const before = getState()
+  const b = parseBackup(text, before)
+  const when = b.exportedAt ? ` del ${new Date(b.exportedAt).toLocaleString('es')}` : ''
+  const what = b.channels ? 'Reemplaza todo lo que hay en este dispositivo, incluidos el PIN y los canales agregados.' : 'Es una copia antigua: reemplaza gustos, historial y reglas, y deja el PIN y los canales agregados como están.'
+  if (before.onboarded && !confirm(`¿Importar la copia${when}? ${what}`)) return false
+  replaceState(b.state)
+  try {
+    if (b.channels) await replaceLocal(b.channels)
+  } catch (e) {
+    replaceState(before)
+    throw e
+  }
+  return true
+}
+
+/** Also on the first screen, which is where one lands after the site data is erased. */
+export function ImportButton({ reload, onDone }: { reload: () => Promise<void>; onDone?: () => void }) {
+  const file = useRef<HTMLInputElement>(null)
+  const [err, setErr] = useState('')
+  const pick = async (e: { currentTarget: HTMLInputElement }) => {
+    const input = e.currentTarget
+    const f = input.files?.[0]
+    if (!f) return
+    setErr('')
+    try {
+      if (await restore(await f.text())) {
+        await reload()
+        onDone?.()
+        toast('Copia importada')
+        // Old channel data is refreshed, or dropped after 30 days, as on every start.
+        if (await refreshLocal(getState().parent.apiKey)) await reload()
+      }
+    } catch (x) {
+      setErr(`${(x as Error).message || 'No se pudo guardar'}. No se cambió nada.`)
+    } finally {
+      input.value = ''
+    }
+  }
+  return (
+    <>
+      <button type="button" class="btn" onClick={() => file.current?.click()}>Importar copia</button>
+      <input ref={file} type="file" accept=".json,application/json" hidden aria-label="Archivo de la copia" onChange={pick} />
+      {err && <p class="err" role="alert">{err}</p>}
+    </>
+  )
 }
 
 const explain = (e: unknown) => {
@@ -215,11 +272,10 @@ function ActivityTab({ lib }: { lib: Library }) {
   )
 }
 
-function SettingsTab({ lib }: { lib: Library }) {
+function SettingsTab({ lib, reload }: { lib: Library; reload: () => Promise<void> }) {
   const s = useStore()
   const [key, setKey] = useState(s.parent.apiKey)
   const [pin, setPin] = useState('')
-  const file = useRef<HTMLInputElement>(null)
   return (
     <>
       <h2>Clave de YouTube</h2>
@@ -229,9 +285,8 @@ function SettingsTab({ lib }: { lib: Library }) {
       <h2>Cambiar PIN</h2>
       <form class="inline" onSubmit={async (e) => { e.preventDefault(); const saved = await makePin(pin); update((x) => (x.parent.pin = saved)); setPin(''); toast('PIN cambiado') }}><input type="password" inputMode="numeric" autocomplete="new-password" maxLength={8} value={pin} onInput={(e) => setPin(e.currentTarget.value.replace(/\D/g, ''))} aria-label="PIN nuevo" /><button class="btn" disabled={!validPin(pin)}>Cambiar</button></form>
       <h2>Copia de seguridad</h2>
-      <p class="fine">Lleva gustos, historial y reglas a otro dispositivo. No incluye el PIN, la clave ni los canales agregados aquí.</p>
-      <div class="actions"><button class="btn" onClick={() => download('bestube-copia.json', exportState(getState()))}>Descargar copia</button><button class="btn" onClick={() => file.current?.click()}>Restaurar copia</button></div>
-      <input ref={file} type="file" accept="application/json" hidden onChange={async (e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (!f) return; try { replaceState(importState(await f.text(), getState())); toast('Copia restaurada') } catch { toast('Ese archivo no es una copia de BesTube.') } }} />
+      <p class="fine">Guarda todo en un archivo: gustos, historial, reglas, PIN, clave de YouTube y canales agregados. Sirve para recuperarlo si se borran los datos del navegador o para pasarlo a otro dispositivo. La clave va sin cifrar, así que guarda el archivo donde solo tú lo veas y no lo publiques.</p>
+      <div class="actions"><button class="btn" onClick={exportAll}>Exportar copia</button><ImportButton reload={reload} /></div>
       <p class="fine">{lib.generatedAt ? `Catálogo actualizado ${new Date(lib.generatedAt).toLocaleString('es')}.` : 'Sin catálogo publicado.'}</p>
     </>
   )
@@ -254,7 +309,7 @@ export function Parent({ lib, reload }: { lib: Library; reload: () => Promise<vo
     <div class="parent" lang="es">
       <h1>Módulo de papás</h1>
       <div class="chips" role="tablist">{TABS.map((x) => <button key={x} role="tab" class="chip" aria-selected={tab === x} onClick={() => setTab(x)}>{x}</button>)}</div>
-      {tab === 'Canales' ? <ChannelsTab lib={lib} reload={reload} /> : tab === 'Contenido' ? <ContentTab lib={lib} /> : tab === 'Tiempo' ? <TimeTab /> : tab === 'Actividad' ? <ActivityTab lib={lib} /> : <SettingsTab lib={lib} />}
+      {tab === 'Canales' ? <ChannelsTab lib={lib} reload={reload} /> : tab === 'Contenido' ? <ContentTab lib={lib} /> : tab === 'Tiempo' ? <TimeTab /> : tab === 'Actividad' ? <ActivityTab lib={lib} /> : <SettingsTab lib={lib} reload={reload} />}
     </div>
   )
 }

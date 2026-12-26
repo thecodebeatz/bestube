@@ -23,12 +23,21 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
     const t = d.transaction('channels', mode)
     const r = fn(t.objectStore('channels'))
     t.oncomplete = () => { d.close(); ok(r.result) }
-    t.onerror = () => { d.close(); no(t.error) }
+    t.onerror = t.onabort = () => { d.close(); no(t.error) }
   })
 }
 
 export const localChannels = () => tx<LocalChannel[]>('readonly', (s) => s.getAll())
 export const removeLocal = (id: string) => tx('readwrite', (s) => s.delete(id))
+
+/** Swaps every added channel in one transaction: all or nothing. */
+export async function replaceLocal(list: LocalChannel[]) {
+  await tx('readwrite', (s) => {
+    const r = s.clear()
+    for (const l of list) s.put(l)
+    return r
+  })
+}
 
 export function buildLibrary(cat: Catalog, vectors: Int8Array | null, local: LocalChannel[] = []): Library {
   const channels = new Map(cat.channels.map((c) => [c.id, c]))

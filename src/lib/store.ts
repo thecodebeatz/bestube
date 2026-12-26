@@ -82,6 +82,20 @@ export function migrate(raw: unknown): State {
   s.v = 1
   if (!['en', 'es'].includes(s.lang)) s.lang = 'en'
   if (!['auto', 'light', 'dark'].includes(s.theme)) s.theme = 'auto'
+  // A damaged entry must not break the screens that read it.
+  const keep = (o: Record<string, any>, ok: (x: any) => boolean) => Object.fromEntries(Object.entries(o).filter(([, x]) => ok(x)))
+  const num = (x: any) => typeof x === 'number' && Number.isFinite(x)
+  const all = (...ks: string[]) => (x: any) => isObj(x) && ks.every((k) => num(x[k]))
+  const str = (x: any) => typeof x === 'string'
+  s.history = keep(s.history, all('first', 'last', 'plays', 'frac', 'pos', 'sec'))
+  s.shown = keep(s.shown, all('n', 'last'))
+  for (const k of ['likes', 'nope', 'later', 'usage'] as const) s[k] = keep(s[k], num)
+  for (const k of ['topicWeights', 'channelWeights', 'bonus'] as const) s.parent[k] = keep(s.parent[k], num)
+  s.parent.channels = keep(s.parent.channels, (x) => typeof x === 'boolean')
+  s.parent.blockedVideos = keep(s.parent.blockedVideos, str)
+  s.parent.blockedWords = s.parent.blockedWords.filter(str)
+  s.topics = s.topics.filter(str)
+  s.searches = s.searches.filter((x) => isObj(x) && str(x.q) && num(x.t))
   const pin = isObj(raw) && isObj(raw.parent) ? raw.parent.pin : undefined
   if (isObj(pin) && typeof pin.salt === 'string' && typeof pin.hash === 'string') s.parent.pin = { salt: pin.salt, hash: pin.hash }
   return s
@@ -144,10 +158,12 @@ export function update(fn: (s: State) => void) {
   listeners.forEach((l) => l())
 }
 
+/** Throws, changing nothing, if the browser has no room for it. */
 export function replaceState(next: State) {
+  prune(next)
+  localStorage.setItem(KEY, JSON.stringify(next))
   state = next
-  update(() => {})
-  flush()
+  listeners.forEach((l) => l())
 }
 
 export function useStore(): State {
@@ -158,19 +174,4 @@ export function useStore(): State {
     return () => void listeners.delete(l)
   }, [])
   return state
-}
-
-/** The PIN and API key stay on this device. */
-export function exportState(s: State): string {
-  const { pin: _pin, ...parent } = s.parent
-  return JSON.stringify({ ...s, parent: { ...parent, apiKey: '' } }, null, 2)
-}
-
-export function importState(text: string, current: State): State {
-  const raw = JSON.parse(text)
-  if (!isObj(raw) || raw.v !== 1 || !isObj(raw.parent)) throw new Error('No es una copia de BesTube')
-  const s = migrate(raw)
-  s.parent.pin = current.parent.pin
-  s.parent.apiKey = current.parent.apiKey
-  return s
 }

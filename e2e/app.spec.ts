@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, type Page, test } from '@playwright/test'
 
 /** Stands in for YouTube: plays as soon as it loads and lets the test end the video. */
@@ -133,8 +134,7 @@ test('not interested hides a video, and undo brings it back', async ({ page }) =
   await expect(page.locator('main h3', { hasText: title }).first()).toBeVisible()
 })
 
-test('parent adds a channel with an API key', async ({ page }) => {
-  await setup(page, { parent: { apiKey: 'k' } })
+const fakeChannel = async (page: Page) => {
   const id = 'UCabcdefghijklmnopqrstuv'
   await page.route('https://www.googleapis.com/youtube/v3/**', (r) => {
     const u = new URL(r.request().url())
@@ -146,14 +146,101 @@ test('parent adds a channel with an API key', async ({ page }) => {
   })
   // Without the model the channel must still be added.
   await page.route(/huggingface\.co|jsdelivr/, (r) => r.abort())
-  await makePinAndEnter(page)
+}
+const addPerrito = async (page: Page) => {
   await page.getByLabel('Canal', { exact: true }).fill('https://www.youtube.com/@perrito')
   await page.getByRole('button', { name: 'Buscar canal' }).click()
   await page.getByRole('button', { name: 'Computadores' }).click()
   await page.getByRole('button', { name: 'Aprobar canal' }).click()
   await expect(page.getByLabel('Aprobar Perrito Tech')).toBeChecked({ timeout: 15000 })
+}
+
+test('parent adds a channel with an API key', async ({ page }) => {
+  await setup(page, { parent: { apiKey: 'k' } })
+  await fakeChannel(page)
+  await makePinAndEnter(page)
+  await addPerrito(page)
   await page.goto('/#/watch/aaaaaaaaaaa')
   await expect(page.getByRole('heading', { name: 'What is DDR5?' })).toBeVisible()
+})
+
+/** Everything saved in this browser, vectors as plain lists. */
+const everything = (page: Page) => page.evaluate(() => new Promise<any>((ok) => {
+  const r = indexedDB.open('bestube')
+  r.onsuccess = () => { r.result.transaction('channels').objectStore('channels').getAll().onsuccess = (e) => { r.result.close(); ok({ keys: Object.keys(localStorage), state: JSON.parse(localStorage.bestube), channels: (e.target as any).result }) } }
+}))
+
+test('a copy brings everything back after the site data is erased', async ({ page, browser }, info) => {
+  const errors = await setup(page, { theme: 'dark', likes: { demo01x01zz: 1 }, history: { demo05x02zz: { first: 1, last: 2, plays: 1, frac: 0.5, pos: 60, sec: 60 } }, searches: [{ q: 'ram', t: 1 }], parent: { apiKey: 'k', dailyMinutes: 45, blockedWords: ['fortnite'] } })
+  await fakeChannel(page)
+  await makePinAndEnter(page)
+  await addPerrito(page)
+  await page.getByLabel('Aprobar Octopus Hour').uncheck({ force: true })
+  await page.getByRole('tab', { name: 'Ajustes' }).click()
+  const wait = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Exportar copia' }).click()
+  const d = await wait
+  expect(d.suggestedFilename()).toBe('bestube-copia.json')
+  const path = info.outputPath('bestube-copia.json')
+  await d.saveAs(path)
+  await page.waitForTimeout(500)
+  const before = await everything(page)
+  expect(before.keys).toEqual(['bestube'])
+  expect(before.channels).toHaveLength(1)
+
+  // A browser that has never seen BesTube is the same as one whose data was erased.
+  const { viewport, isMobile, hasTouch } = info.project.use
+  const clean = await browser.newContext({ viewport, isMobile, hasTouch, serviceWorkers: 'block', baseURL: info.project.use.baseURL })
+  const p2 = await clean.newPage()
+  errors.push(...(await setup(p2)))
+  await fakeChannel(p2)
+  await p2.goto('/')
+  await expect(p2.getByText('Primero, los papás')).toBeVisible()
+  await p2.getByLabel('Archivo de la copia').setInputFiles(path)
+  await expect(p2.getByText('Copia importada')).toBeVisible()
+  const after = await everything(p2)
+  // The restored Home already counts the videos it shows.
+  after.state.shown = before.state.shown
+  expect(after).toEqual(before)
+  await p2.goto('/#/channels')
+  await expect(p2.locator('main').getByText('Perrito Tech')).toBeVisible()
+  await expect(p2.locator('main').getByText('Octopus Hour')).toHaveCount(0)
+  await p2.goto('/#/parent')
+  await p2.getByLabel('PIN').fill('4321')
+  await p2.getByRole('button', { name: 'Entrar' }).click()
+  await expect(p2.getByRole('heading', { name: 'Módulo de papás' })).toBeVisible()
+  await clean.close()
+  expect(errors).toEqual([])
+})
+
+test('importing replaces only after confirming, and a bad file changes nothing', async ({ page }) => {
+  await setup(page, { likes: { demo01x01zz: 1 }, parent: { apiKey: 'k' } })
+  await fakeChannel(page)
+  await makePinAndEnter(page)
+  await addPerrito(page)
+  await page.getByRole('tab', { name: 'Ajustes' }).click()
+  const wait = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Exportar copia' }).click()
+  const good = JSON.parse(readFileSync(await (await wait).path(), 'utf8'))
+  await page.waitForTimeout(500)
+  const before = await everything(page)
+  const put = (o: object | string) => page.getByLabel('Archivo de la copia').setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from(typeof o === 'string' ? o : JSON.stringify(o)) })
+
+  await put('hola')
+  await expect(page.getByRole('alert')).toContainText('No se cambió nada')
+  await put({ ...good, channels: [{ id: 'x' }] })
+  await expect(page.getByRole('alert')).toContainText('canal dañado')
+  const edited = { ...good, state: { ...good.state, likes: { demo02x02zz: 5 } }, channels: [] }
+  page.once('dialog', (x) => x.dismiss())
+  await put(edited)
+  await page.waitForTimeout(400)
+  expect(await everything(page)).toEqual(before)
+  page.once('dialog', (x) => x.accept())
+  await put(edited)
+  await expect(page.getByText('Copia importada')).toBeVisible()
+  const after = await everything(page)
+  expect(after.state.likes).toEqual({ demo02x02zz: 5 })
+  expect(after.channels).toEqual([])
 })
 
 test('no page scrolls sideways', async ({ page }) => {

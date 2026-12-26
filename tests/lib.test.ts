@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { channelOn, isAllowed } from '../src/lib/catalog.ts'
 import { limitStatus } from '../src/lib/limits.ts'
 import { checkPin, makePin, validPin } from '../src/lib/pin.ts'
-import { exportState, importState, initialState, migrate } from '../src/lib/store.ts'
+import { buildBackup, parseBackup } from '../src/lib/backup.ts'
+import { initialState, migrate } from '../src/lib/store.ts'
 import { cleanDescription, hasBlockedWord } from '../src/lib/text.ts'
 import { parseChannelInput, parseDuration, toVideo } from '../src/lib/youtube.ts'
 import { library } from './helpers.ts'
@@ -77,16 +78,51 @@ describe('storage', () => {
     expect(s.parent.weights.similarity).toBe(1)
     expect('junk' in s).toBe(false)
   })
-  it('backup never carries PIN or key, and restoring keeps the current ones', () => {
-    const s = initialState()
-    s.parent.apiKey = 'SECRET'
-    s.parent.pin = { salt: 'aa', hash: 'HASH' }
-    s.likes.x = 1
-    const txt = exportState(s)
-    expect(txt).not.toMatch(/SECRET|HASH/)
-    expect(importState(txt, s)).toEqual(s)
-    expect(() => importState('{}', s)).toThrow()
+  it('drops damaged entries only', () => {
+    const s = migrate({ history: { a: null, b: { first: 1, last: 1, plays: 1, frac: 1, pos: 1, sec: 1 } }, likes: { a: 'x', b: 2 }, parent: { blockedWords: [3, 'ok'] } })
+    expect(Object.keys(s.history)).toEqual(['b'])
+    expect(s.likes).toEqual({ b: 2 })
+    expect(s.parent.blockedWords).toEqual(['ok'])
   })
+})
+
+describe('backup', () => {
+  const id = 'UCabcdefghijklmnopqrstuv'
+  const vec = Int8Array.from({ length: 384 }, (_, i) => (i % 255) - 127)
+  const local = () => ({ id, channel: { id, handle: 'p', title: 'Perrito ñ', lang: 'es' as const, topics: ['computers'], weight: 1, avatar: 'https://x/y.jpg', description: '' }, videos: [{ id: 'aaaaaaaaaaa', c: id, title: 'RAM', desc: '', pub: '2026-12-01T00:00:00Z', dur: 300, views: 9, mfk: true, hd: true, tp: ['computers'] }], vecs: [vec], fetchedAt: 1000 })
+  const full = () => {
+    const s = initialState()
+    Object.assign(s, { lang: 'es', theme: 'dark', onboarded: true, autoplay: true, topics: ['space'], history: { a: { first: 1, last: 2, plays: 3, frac: 0.5, pos: 6, sec: 7 } }, likes: { a: 1 }, nope: { b: 2 }, later: { c: 3 }, shown: { d: { n: 1, last: 4 } }, searches: [{ q: 'ram', t: 5 }], usage: { '2026-12-23': 60 } })
+    s.parent = { pin: { salt: 'aa', hash: 'bb' }, channels: { x: false }, blockedVideos: { v: 'T' }, blockedWords: ['w'], topicWeights: { math: 0 }, channelWeights: { x: 2 }, weights: { similarity: 0.1, channel: 0.2, topic: 0.3, fresh: 0.4, popular: 0.5, explore: 0.2 }, dailyMinutes: 45, hours: { on: true, from: '09:00', to: '19:00' }, bonus: { '2026-12-23': 15 }, lockPlayer: false, apiKey: 'KEY' }
+    return s
+  }
+  it('brings back every setting and every added channel', () => {
+    // Fails if a new setting is added without a non-default value above.
+    const d = initialState() as any
+    const f = full() as any
+    for (const k of Object.keys(d).filter((x) => x !== 'v' && x !== 'parent')) expect(f[k], k).not.toEqual(d[k])
+    for (const k of Object.keys(d.parent)) expect(f.parent[k], k).not.toEqual(d.parent[k])
+    const b = parseBackup(buildBackup(full(), [local()]), initialState())
+    expect(b.state).toEqual(full())
+    expect(b.channels).toEqual([local()])
+  })
+  it('reads older copies, keeping PIN, key and channels of this device', () => {
+    const old = full()
+    delete old.parent.pin
+    old.parent.apiKey = ''
+    const cur = initialState()
+    cur.parent.pin = { salt: 'cc', hash: 'dd' }
+    cur.parent.apiKey = 'MINE'
+    const b = parseBackup(JSON.stringify(old), cur)
+    expect(b.channels).toBeNull()
+    expect(b.state.likes).toEqual({ a: 1 })
+    expect(b.state.parent).toMatchObject({ pin: { hash: 'dd' }, apiKey: 'MINE' })
+  })
+  it.each([
+    ['not json', 'hola'], ['other json', '{}'], ['channels.json', '[{"id":"x"}]'], ['newer format', '{"app":"bestube","format":3}'],
+    ['bad channel', buildBackup(full(), [{ ...local(), id: 'nope' }])],
+    ['short vector', buildBackup(full(), [{ ...local(), vecs: [new Int8Array(3)] }])],
+  ])('refuses %s', (_n, txt) => expect(() => parseBackup(txt, initialState())).toThrow())
 })
 
 describe('PIN', () => {

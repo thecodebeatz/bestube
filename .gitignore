@@ -5,3 +5,10 @@ playwright-report
 .env
 .cache
 .DS_Store
+
+# Descargas del módulo de papás: historial, búsquedas y reglas de la familia.
+# Los comodines cubren los duplicados del navegador, como "bestube-copia (1).json".
+bestube-copia*
+channels*.json
+# La lista base sí se publica.
+!/config/channels.json
